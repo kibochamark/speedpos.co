@@ -1,9 +1,16 @@
 {
   "moduleFileExtensions": ["js", "json", "ts"],
   "rootDir": ".",
+  "modulePaths": ["<rootDir>/.."],
   "testEnvironment": "node",
   "testRegex": ".e2e-spec.ts$",
   "transform": {
     "^.+\\.(t|j)s$": "ts-jest"
+  },
+  "moduleNameMapper": {
+    "^@nestjs/config$": "<rootDir>/mocks/nestjs-config-shim.js",
+    "^@nestjs/schedule$": "<rootDir>/mocks/nestjs-schedule-shim.js",
+    "^jose$": "<rootDir>/mocks/jose-shim.js",
+    "^(\\.{1,2}/.*)\\.js$": "$1"
   }
 }

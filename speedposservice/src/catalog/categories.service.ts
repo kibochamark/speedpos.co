@@ -36,7 +36,7 @@ export class CategoriesService {
       ...(query.parentId ? { parentId: query.parentId } : {}),
     };
 
-    const [data, total] = await this.prisma.$transaction([
+    const [data, total] = await Promise.all([
       this.prisma.category.findMany({
         where,
         include: { _count: { select: { products: true, children: true } } },

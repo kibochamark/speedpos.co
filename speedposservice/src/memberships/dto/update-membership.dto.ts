@@ -8,4 +8,8 @@ export class UpdateMembershipDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  allShops?: boolean;
 }

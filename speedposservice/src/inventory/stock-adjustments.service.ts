@@ -178,7 +178,7 @@ export class StockAdjustmentsService {
       ...(query.approvedById ? { approvedById: query.approvedById } : {}),
     };
 
-    const [data, total] = await this.prisma.$transaction([
+    const [data, total] = await Promise.all([
       this.prisma.stockAdjustment.findMany({ where, select: ADJUSTMENT_SELECT, orderBy: { createdAt: 'desc' }, skip: query.skip, take: query.take }),
       this.prisma.stockAdjustment.count({ where }),
     ]);

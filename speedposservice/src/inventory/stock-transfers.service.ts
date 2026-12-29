@@ -305,7 +305,7 @@ export class StockTransfersService {
       ...(query.receivedById ? { receivedById: query.receivedById } : {}),
     };
 
-    const [data, total] = await this.prisma.$transaction([
+    const [data, total] = await Promise.all([
       this.prisma.stockTransfer.findMany({ where, select: TRANSFER_SELECT, orderBy: { createdAt: 'desc' }, skip: query.skip, take: query.take }),
       this.prisma.stockTransfer.count({ where }),
     ]);

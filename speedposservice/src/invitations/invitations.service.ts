@@ -135,7 +135,7 @@ export class InvitationsService {
 
     const where = { companyId, ...statusWhere };
 
-    const [data, total] = await this.prisma.$transaction([
+    const [data, total] = await Promise.all([
       this.prisma.invitation.findMany({ where, select: INVITATION_SELECT, orderBy: { createdAt: 'desc' }, skip: query.skip, take: query.take }),
       this.prisma.invitation.count({ where }),
     ]);

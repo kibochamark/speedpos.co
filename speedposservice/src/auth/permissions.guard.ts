@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { PinoLogger } from 'nestjs-pino';
 import { IS_PUBLIC_KEY } from './decorators/public.decorator';
 import { PERMISSIONS_KEY } from './decorators/require-permissions.decorator';
 import { TokenVerifierService } from './token-verifier.service';
@@ -33,6 +34,7 @@ export class PermissionsGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly tokenVerifier: TokenVerifierService,
+    private readonly logger: PinoLogger,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -44,7 +46,7 @@ export class PermissionsGuard implements CanActivate {
 
     const request = context.switchToHttp().getRequest();
     const token = this.extractBearerToken(request);
-    console.log('PermissionsGuard: extracted token:', token);
+    console.log('Extracted token:', token); // Debugging line to check the extracted token
     if (!token) {
       throw new UnauthorizedException('Missing bearer token');
     }
@@ -54,9 +56,21 @@ export class PermissionsGuard implements CanActivate {
     } catch {
       // jose throws for a bad signature, wrong issuer/audience, or an
       // expired token - callers don't get to distinguish those, which is
-      // the point (don't leak why a token is invalid).
+      // the point (don't leak why a token is invalid). Never log the raw
+      // token either way - it's a live credential, not debug data.
       throw new UnauthorizedException('Invalid or expired token');
     }
+
+    // Merges into this request's AsyncLocalStorage-backed logging context
+    // (set up per-request by pino-http before any guard runs) - every log
+    // line for the rest of this request, including the one pino-http
+    // itself writes on completion, now carries who made it, with no
+    // service having to pass it in by hand.
+    this.logger.assign({
+      companyId: request.auth.companyId,
+      membershipId: request.auth.membershipId,
+      role: request.auth.role,
+    });
 
     if (request.auth.companySuspended) {
       throw new ForbiddenException({ code: 'COMPANY_SUSPENDED', message: 'This company is suspended' });
