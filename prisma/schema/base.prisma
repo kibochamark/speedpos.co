@@ -1,0 +1,17 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  // One extra "../" versus the original schema.prisma: the schema moved
+  // from prisma/schema.prisma to prisma/schema/base.prisma (multi-file
+  // folder), so this still resolves to <root>/generated/prisma, which is
+  // what src/prisma/prisma.service.ts and src/auth/auth.ts import from.
+  output = "../../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}

@@ -1,0 +1,220 @@
+// Order is a persisted, shareable, expiring cart - not a transient
+// client-side basket. Sale is its immutable financial outcome. Cancel is
+// free before commit; after payment the only way back is a Refund.
+
+enum OrderStatus {
+  OPEN // being built; stock reserved from the first line added
+  PENDING // parked awaiting payment
+  EXPIRED // idle timer lapsed; reservations released, cart kept for reopening
+  CANCELLED // free exit - no stock movement, no financial record, no invoice number burned
+  COMPLETED // paid -> emitted a Sale
+}
+
+enum SaleType {
+  NORMAL
+  CREDIT
+}
+
+enum SaleStatus {
+  COMPLETED
+  PARTIALLY_REFUNDED
+  FULLY_REFUNDED
+}
+
+enum RefundDisposition {
+  RESTOCK
+  WRITE_OFF
+}
+
+enum RefundStatus {
+  PENDING
+  COMPLETED
+}
+
+// The persisted cart - see "The cart" in the schema plan. Stock reserves on
+// the first line added (StockReservation, not a StockMovement). expiresAt
+// is idle-based: recomputed from lastActivityAt on every mutation, not an
+// absolute deadline from creation. Shop-scoped: any colleague with access to
+// this shop can open, edit or pay it.
+model Order {
+  id               String      @id @default(uuid(7)) @db.Uuid
+  companyId        String      @db.Uuid
+  company          Company     @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shopId           String      @db.Uuid
+  shop             Shop        @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  orderNumber      String
+  customerId       String?     @db.Uuid
+  customer         Customer?   @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  label            String? // e.g. "guy in blue shirt", a phone number - how a colleague identifies this cart
+  status           OrderStatus @default(OPEN)
+  subtotal         Decimal     @default(0) @db.Decimal(14, 2)
+  discountTotal    Decimal     @default(0) @db.Decimal(14, 2)
+  total            Decimal     @default(0) @db.Decimal(14, 2)
+  createdById      String      @db.Uuid
+  createdBy        Membership  @relation("OrderCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  lastModifiedById String      @db.Uuid
+  lastModifiedBy   Membership  @relation("OrderLastModifiedBy", fields: [lastModifiedById], references: [id], onDelete: Restrict)
+  lastActivityAt   DateTime    @default(now())
+  expiresAt        DateTime
+  version          Int         @default(0) // optimistic lock - two devices opening the same cart
+  cancelledById    String?     @db.Uuid
+  cancelledBy      Membership? @relation("OrderCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  cancelReason     String?
+  cancelledAt      DateTime?
+  createdAt        DateTime    @default(now())
+
+  lines        OrderLine[]
+  reservations StockReservation[]
+  sale         Sale?
+
+  @@unique([companyId, orderNumber])
+  @@index([shopId, status])
+  @@index([status, expiresAt])
+  @@map("orders")
+}
+
+model OrderLine {
+  id                   String        @id @default(uuid(7)) @db.Uuid
+  orderId              String        @db.Uuid
+  order                Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId            String        @db.Uuid
+  product              Product       @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantity             Int
+  unitPrice            Decimal       @db.Decimal(14, 2)
+  discountAmount       Decimal       @default(0) @db.Decimal(14, 2)
+  discountRateId       String?       @db.Uuid
+  discountRate         DiscountRate? @relation(fields: [discountRateId], references: [id], onDelete: SetNull)
+  discountApprovedById String?       @db.Uuid
+  discountApprovedBy   Membership?   @relation("OrderLineDiscountApprovedBy", fields: [discountApprovedById], references: [id], onDelete: SetNull)
+  lineTotal            Decimal       @db.Decimal(14, 2)
+  isUpsell             Boolean       @default(false)
+  soldById             String?       @db.Uuid
+  soldBy               Membership?   @relation("OrderLineSoldBy", fields: [soldById], references: [id], onDelete: SetNull)
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  reservations StockReservation[]
+
+  @@index([orderId])
+  @@map("order_lines")
+}
+
+// Immutable. Created once, on PENDING -> PAID (transaction boundary #3 in
+// the schema plan). Never updated except the aggregate status/balance
+// fields that summarise its own refunds.
+model Sale {
+  id            String     @id @default(uuid(7)) @db.Uuid
+  orderId       String     @unique @db.Uuid
+  order         Order      @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  companyId     String     @db.Uuid
+  company       Company    @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shopId        String     @db.Uuid
+  shop          Shop       @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  saleNumber    String // sequential, gap-free, issued only here - cancelled/expired carts never burn one
+  customerId    String?    @db.Uuid
+  customer      Customer?  @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  type          SaleType   @default(NORMAL)
+  subtotal      Decimal    @db.Decimal(14, 2)
+  discountTotal Decimal    @default(0) @db.Decimal(14, 2)
+  total         Decimal    @db.Decimal(14, 2)
+  amountPaid    Decimal    @default(0) @db.Decimal(14, 2)
+  balanceDue    Decimal    @default(0) @db.Decimal(14, 2)
+  status        SaleStatus @default(COMPLETED)
+  businessDate  DateTime   @db.Date
+  dayCloseId    String?    @db.Uuid
+  dayClose      DayClose?  @relation(fields: [dayCloseId], references: [id], onDelete: SetNull)
+  soldById      String     @db.Uuid
+  soldBy        Membership @relation("SaleSoldBy", fields: [soldById], references: [id], onDelete: Restrict)
+  completedAt   DateTime   @default(now())
+
+  lines                 SaleLine[]
+  refunds               Refund[]
+  payments              Payment[]
+  commissionEntries     CommissionEntry[]
+  customerLedgerEntries CustomerLedgerEntry[]
+  repaymentAllocations  RepaymentAllocation[]
+
+  @@unique([companyId, saleNumber])
+  @@index([companyId, shopId, businessDate])
+  @@map("sales")
+}
+
+// Frozen snapshot of what was actually sold - renaming a product in the
+// catalog must never change a historic receipt.
+model SaleLine {
+  id               String      @id @default(uuid(7)) @db.Uuid
+  saleId           String      @db.Uuid
+  sale             Sale        @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  productId        String      @db.Uuid
+  product          Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
+  productName      String
+  sku              String
+  quantity         Int
+  unitPrice        Decimal     @db.Decimal(14, 2)
+  discountAmount   Decimal     @default(0) @db.Decimal(14, 2)
+  lineTotal        Decimal     @db.Decimal(14, 2)
+  unitCost         Decimal     @db.Decimal(14, 2) // COGS at sale time
+  isUpsell         Boolean     @default(false)
+  soldById         String?     @db.Uuid
+  soldBy           Membership? @relation("SaleLineSoldBy", fields: [soldById], references: [id], onDelete: SetNull)
+  refundedQuantity Int         @default(0)
+
+  stockUnits        StockUnit[]
+  refundItems       RefundItem[]
+  commissionEntries CommissionEntry[]
+
+  @@index([saleId])
+  @@map("sale_lines")
+}
+
+// Point-in-time refund on a paid sale only. Money and goods are
+// deliberately decoupled - agreedAmount is negotiated, computedLineValue is
+// what the refunded lines were actually worth, and variance is reportable
+// rather than silently absorbed.
+model Refund {
+  id                String       @id @default(uuid(7)) @db.Uuid
+  saleId            String       @db.Uuid
+  sale              Sale         @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  companyId         String       @db.Uuid
+  company           Company      @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shopId            String       @db.Uuid
+  shop              Shop         @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  refundNumber      String
+  computedLineValue Decimal      @db.Decimal(14, 2)
+  agreedAmount      Decimal      @db.Decimal(14, 2)
+  variance          Decimal      @db.Decimal(14, 2) // agreedAmount - computedLineValue, reportable not absorbed
+  reason            String
+  approvedById      String       @db.Uuid
+  approvedBy        Membership   @relation("RefundApprovedBy", fields: [approvedById], references: [id], onDelete: Restrict)
+  processedById     String       @db.Uuid
+  processedBy       Membership   @relation("RefundProcessedBy", fields: [processedById], references: [id], onDelete: Restrict)
+  status            RefundStatus @default(COMPLETED)
+  businessDate      DateTime     @db.Date
+  createdAt         DateTime     @default(now())
+
+  items             RefundItem[]
+  payments          Payment[]
+  commissionEntries CommissionEntry[]
+
+  @@unique([companyId, refundNumber])
+  @@index([saleId])
+  @@map("refunds")
+}
+
+model RefundItem {
+  id          String            @id @default(uuid(7)) @db.Uuid
+  refundId    String            @db.Uuid
+  refund      Refund            @relation(fields: [refundId], references: [id], onDelete: Cascade)
+  saleLineId  String            @db.Uuid
+  saleLine    SaleLine          @relation(fields: [saleLineId], references: [id], onDelete: Restrict)
+  productId   String            @db.Uuid
+  product     Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantity    Int
+  disposition RefundDisposition
+  unitValue   Decimal           @db.Decimal(14, 2)
+  stockUnitId String?           @db.Uuid
+  stockUnit   StockUnit?        @relation(fields: [stockUnitId], references: [id], onDelete: SetNull)
+
+  @@index([refundId])
+  @@map("refund_items")
+}

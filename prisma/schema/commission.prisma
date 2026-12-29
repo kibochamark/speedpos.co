@@ -1,0 +1,73 @@
+// Employees earn commission on upsell lines only, with clawback on refund.
+// Never delete or mutate an accrual - a refund writes a negative CLAWBACK
+// row instead, so reported commission cost stays honest. Rate resolves
+// Product.commissionRate, falling back to
+// CompanySettings.defaultCommissionRate.
+
+enum CommissionEntryType {
+  ACCRUAL
+  CLAWBACK
+}
+
+enum CommissionEntryStatus {
+  ACCRUED
+  APPROVED
+  PAID
+  CANCELLED
+}
+
+enum CommissionPayoutStatus {
+  PENDING
+  PAID
+}
+
+model CommissionEntry {
+  id           String                @id @default(uuid(7)) @db.Uuid
+  companyId    String                @db.Uuid
+  company      Company               @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shopId       String                @db.Uuid
+  shop         Shop                  @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  membershipId String                @db.Uuid
+  membership   Membership            @relation("CommissionEntryEarner", fields: [membershipId], references: [id], onDelete: Restrict)
+  saleId       String                @db.Uuid
+  sale         Sale                  @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  saleLineId   String                @db.Uuid
+  saleLine     SaleLine              @relation(fields: [saleLineId], references: [id], onDelete: Restrict)
+  refundId     String?               @db.Uuid
+  refund       Refund?               @relation(fields: [refundId], references: [id], onDelete: SetNull)
+  type         CommissionEntryType
+  basisAmount  Decimal               @db.Decimal(14, 2)
+  rateType     RateType
+  rateValue    Decimal               @db.Decimal(5, 2)
+  amount       Decimal               @db.Decimal(14, 2) // signed: ACCRUAL positive, CLAWBACK negative
+  status       CommissionEntryStatus @default(ACCRUED)
+  payoutId     String?               @db.Uuid
+  payout       CommissionPayout?     @relation(fields: [payoutId], references: [id], onDelete: SetNull)
+  businessDate DateTime              @db.Date
+  createdAt    DateTime              @default(now())
+
+  @@index([companyId, membershipId])
+  @@index([saleLineId])
+  @@map("commission_entries")
+}
+
+model CommissionPayout {
+  id           String                 @id @default(uuid(7)) @db.Uuid
+  companyId    String                 @db.Uuid
+  company      Company                @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  membershipId String                 @db.Uuid
+  membership   Membership             @relation("CommissionPayoutRecipient", fields: [membershipId], references: [id], onDelete: Restrict)
+  periodStart  DateTime               @db.Date
+  periodEnd    DateTime               @db.Date
+  totalAmount  Decimal                @db.Decimal(14, 2)
+  status       CommissionPayoutStatus @default(PENDING)
+  paidAt       DateTime?
+  paidById     String?                @db.Uuid
+  paidBy       Membership?            @relation("CommissionPayoutPaidBy", fields: [paidById], references: [id], onDelete: SetNull)
+  createdAt    DateTime               @default(now())
+
+  entries CommissionEntry[]
+
+  @@index([companyId, membershipId])
+  @@map("commission_payouts")
+}

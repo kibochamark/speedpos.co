@@ -1,0 +1,169 @@
+// Authorization (ours). Better Auth (auth-generated.prisma) owns identity;
+// everything here maps a Better Auth `User` onto a company via Membership
+// and resolves what that Membership may do.
+//
+// Convention: every "who did this" field across the whole schema
+// (performedBy, approvedBy, recordedBy, soldBy, ...) points at Membership,
+// not directly at User - a Membership is a company+role-scoped actor, which
+// is what every financial and audit record actually needs. AuditLog.userId
+// is the one deliberate exception (a soft reference, see audit.prisma).
+//
+// Permissions resolve as: RolePermission for the member's role, then
+// PermissionOverride on top (an explicit allow=false revokes). Resolved
+// once at sign-in into the Better Auth JWT claim; re-resolve on role change.
+
+model Membership {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  companyId String   @db.Uuid
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  roleId    String   @db.Uuid
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  allShops  Boolean  @default(false)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  membershipShops MembershipShop[]
+
+  rolesCreated               Role[]               @relation("RoleCreatedBy")
+  permissionOverrides        PermissionOverride[] @relation("PermissionOverrideHolder")
+  permissionOverridesGranted PermissionOverride[] @relation("PermissionOverrideGrantedBy")
+  invitationsSent            Invitation[]         @relation("InvitationInvitedBy")
+
+  stockMovementsPerformed   StockMovement[]
+  stockAdjustmentsPerformed StockAdjustment[] @relation("StockAdjustmentPerformedBy")
+  stockAdjustmentsApproved  StockAdjustment[] @relation("StockAdjustmentApprovedBy")
+  purchaseReceiptsReceived  PurchaseReceipt[]
+  stockTransfersInitiated   StockTransfer[]   @relation("StockTransferInitiatedBy")
+  stockTransfersReceived    StockTransfer[]   @relation("StockTransferReceivedBy")
+
+  customerLedgerEntriesRecorded CustomerLedgerEntry[]
+  creditRepaymentsRecorded      CreditRepayment[]
+
+  ordersCreated      Order[] @relation("OrderCreatedBy")
+  ordersLastModified Order[] @relation("OrderLastModifiedBy")
+  ordersCancelled    Order[] @relation("OrderCancelledBy")
+
+  orderLinesDiscountApproved OrderLine[] @relation("OrderLineDiscountApprovedBy")
+  orderLinesSold             OrderLine[] @relation("OrderLineSoldBy")
+
+  salesSold     Sale[]     @relation("SaleSoldBy")
+  saleLinesSold SaleLine[] @relation("SaleLineSoldBy")
+
+  refundsApproved  Refund[] @relation("RefundApprovedBy")
+  refundsProcessed Refund[] @relation("RefundProcessedBy")
+
+  paymentsConfirmed Payment[] @relation("PaymentConfirmedBy")
+  paymentsRecorded  Payment[] @relation("PaymentRecordedBy")
+
+  shopAccountEntriesRecorded ShopAccountEntry[]
+  dayClosesClosed            DayClose[]
+  expensesRecorded           Expense[]
+  accountTransfersRecorded   AccountTransfer[]
+
+  commissionEntriesEarned   CommissionEntry[]  @relation("CommissionEntryEarner")
+  commissionPayoutsReceived CommissionPayout[] @relation("CommissionPayoutRecipient")
+  commissionPayoutsPaid     CommissionPayout[] @relation("CommissionPayoutPaidBy")
+
+  @@unique([userId, companyId])
+  @@index([companyId])
+  @@map("memberships")
+}
+
+// Empty + allShops=true => every shop in the company. Otherwise, access is
+// exactly the shops listed here.
+model MembershipShop {
+  id           String     @id @default(uuid(7)) @db.Uuid
+  membershipId String     @db.Uuid
+  membership   Membership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  shopId       String     @db.Uuid
+  shop         Shop       @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  createdAt    DateTime   @default(now())
+
+  @@unique([membershipId, shopId])
+  @@map("membership_shops")
+}
+
+// companyId null => seeded system role (OWNER, ADMIN, MANAGER, CASHIER,
+// STOCK_CONTROLLER), available to every company. A company can clone one
+// into its own editable copy without affecting the seed.
+model Role {
+  id          String      @id @default(uuid(7)) @db.Uuid
+  companyId   String?     @db.Uuid
+  company     Company?    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name        String
+  isSystem    Boolean     @default(false)
+  description String?
+  createdById String?     @db.Uuid
+  createdBy   Membership? @relation("RoleCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  permissions RolePermission[]
+  memberships Membership[]
+  invitations Invitation[]
+
+  @@unique([companyId, name])
+  @@map("roles")
+}
+
+// Seeded, global catalog - never company-scoped.
+model Permission {
+  key         String @id
+  group       String
+  description String
+
+  rolePermissions     RolePermission[]
+  permissionOverrides PermissionOverride[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  id            String     @id @default(uuid(7)) @db.Uuid
+  roleId        String     @db.Uuid
+  role          Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permissionKey String
+  permission    Permission @relation(fields: [permissionKey], references: [key], onDelete: Cascade)
+  createdAt     DateTime   @default(now())
+
+  @@unique([roleId, permissionKey])
+  @@map("role_permissions")
+}
+
+// Per-person grant or revoke on top of the role's permissions. An explicit
+// allow=false beats the role grant.
+model PermissionOverride {
+  id            String      @id @default(uuid(7)) @db.Uuid
+  membershipId  String      @db.Uuid
+  membership    Membership  @relation("PermissionOverrideHolder", fields: [membershipId], references: [id], onDelete: Cascade)
+  permissionKey String
+  permission    Permission  @relation(fields: [permissionKey], references: [key], onDelete: Cascade)
+  allow         Boolean
+  grantedById   String?     @db.Uuid
+  grantedBy     Membership? @relation("PermissionOverrideGrantedBy", fields: [grantedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime    @default(now())
+
+  @@unique([membershipId, permissionKey])
+  @@map("permission_overrides")
+}
+
+model Invitation {
+  id          String     @id @default(uuid(7)) @db.Uuid
+  companyId   String     @db.Uuid
+  company     Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  email       String
+  roleId      String     @db.Uuid
+  role        Role       @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  tokenHash   String     @unique
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  invitedById String     @db.Uuid
+  invitedBy   Membership @relation("InvitationInvitedBy", fields: [invitedById], references: [id], onDelete: Restrict)
+  createdAt   DateTime   @default(now())
+
+  @@index([companyId])
+  @@map("invitations")
+}

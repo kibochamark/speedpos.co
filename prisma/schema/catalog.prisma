@@ -1,0 +1,89 @@
+// Company-level catalog, per-shop stock (see inventory.prisma). Flat
+// products - no variants; phone/accessory shops scan a barcode per SKU.
+// No batch/lot/expiry tracking - explicitly out of scope.
+
+enum ProductType {
+  GOOD
+  SERVICE
+}
+
+model Category {
+  id        String     @id @default(uuid(7)) @db.Uuid
+  companyId String     @db.Uuid
+  company   Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name      String
+  parentId  String?    @db.Uuid
+  parent    Category?  @relation("CategoryParent", fields: [parentId], references: [id], onDelete: SetNull)
+  children  Category[] @relation("CategoryParent")
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  products Product[]
+
+  @@index([companyId])
+  @@map("categories")
+}
+
+model Product {
+  id                  String      @id @default(uuid(7)) @db.Uuid
+  companyId           String      @db.Uuid
+  company             Company     @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  sku                 String
+  barcode             String?
+  name                String
+  categoryId          String?     @db.Uuid
+  category            Category?   @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  type                ProductType @default(GOOD)
+  sellingPrice        Decimal     @db.Decimal(14, 2)
+  averageCost         Decimal     @default(0) @db.Decimal(14, 2) // moving average, feeds COGS/margin
+  trackStock          Boolean     @default(true) // false for SERVICE: sellable, commissionable, never touches inventory
+  isSerialTracked     Boolean     @default(false) // optional per-product IMEI/serial tracking
+  defaultReorderLevel Int         @default(5)
+  commissionRate      Decimal?    @db.Decimal(5, 2)
+  commissionType      RateType?
+  isActive            Boolean     @default(true)
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  // Generated column (GENERATED ALWAYS AS ... STORED), maintained by
+  // Postgres itself - Prisma has no native tsvector type, can't create a
+  // generated column, and must never write to or migrate this field.
+  // Created and GIN-indexed by hand in the migration; see products.service.ts
+  // for the raw-SQL search query that reads it.
+  searchVector Unsupported("tsvector")?
+
+  inventory            ShopInventory[]
+  stockMovements       StockMovement[]
+  stockReservations    StockReservation[]
+  stockUnits           StockUnit[]
+  stockAdjustmentLines StockAdjustmentLine[]
+  purchaseReceiptLines PurchaseReceiptLine[]
+  stockTransferLines   StockTransferLine[]
+
+  orderLines  OrderLine[]
+  saleLines   SaleLine[]
+  refundItems RefundItem[]
+
+  @@unique([companyId, sku])
+  @@unique([companyId, barcode])
+  @@index([companyId])
+  @@map("products")
+}
+
+model Supplier {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  companyId String   @db.Uuid
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name      String
+  phone     String?
+  email     String?
+  notes     String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  purchaseReceipts PurchaseReceipt[]
+
+  @@index([companyId])
+  @@map("suppliers")
+}

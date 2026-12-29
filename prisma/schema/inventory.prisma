@@ -1,0 +1,260 @@
+// Stock has a full lifecycle. StockMovement is the append-only ledger and
+// the source of truth; ShopInventory is a denormalised cache for POS-speed
+// reads, kept in sync inside the same transaction as every movement - see
+// the ledger reconciliation script in the schema plan.
+
+enum StockMovementReason {
+  OPENING_BALANCE // +  initial load
+  PURCHASE_RECEIPT // +  restock from supplier
+  TRANSFER_IN // +
+  REFUND_RETURN_IN // +  customer handed goods back
+  ADJUSTMENT_IN // +  count correction up
+  SALE // -
+  TRANSFER_OUT // -
+  DAMAGED // -
+  WRITE_OFF // -  removed / lost / stolen
+  INTERNAL_USE // -  consumed by the shop
+  REFUND_WRITE_OFF // -  returned but not resellable
+  ADJUSTMENT_OUT // -  count correction down
+}
+
+enum ReservationStatus {
+  ACTIVE
+  RELEASED
+  CONSUMED
+  EXPIRED
+}
+
+enum StockUnitStatus {
+  IN_STOCK
+  RESERVED
+  SOLD
+  RETURNED
+  DAMAGED
+  WRITTEN_OFF
+  TRANSFERRED
+}
+
+enum StockAdjustmentStatus {
+  DRAFT
+  APPROVED
+}
+
+enum StockTransferStatus {
+  DRAFT
+  IN_TRANSIT
+  RECEIVED
+  CANCELLED
+}
+
+// Denormalised cache. Must always equal SUM(StockMovement.quantity) per
+// product/shop, and quantityReserved must equal SUM(ACTIVE reservations).
+// available = quantityOnHand - quantityReserved (computed in the service
+// layer, not stored).
+model ShopInventory {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  shopId           String   @db.Uuid
+  shop             Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  productId        String   @db.Uuid
+  product          Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantityOnHand   Int      @default(0)
+  quantityReserved Int      @default(0)
+  reorderLevel     Int?
+  version          Int      @default(0) // optimistic lock for concurrent sales
+  updatedAt        DateTime @updatedAt
+
+  @@unique([shopId, productId])
+  @@index([productId])
+  @@map("shop_inventory")
+}
+
+// Append-only. Never updated, never deleted. quantity is signed: positive
+// in, negative out. balanceAfter is a running snapshot for audit (not the
+// live read path - that's ShopInventory).
+model StockMovement {
+  id            String              @id @default(uuid(7)) @db.Uuid
+  companyId     String              @db.Uuid
+  company       Company             @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shopId        String              @db.Uuid
+  shop          Shop                @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  productId     String              @db.Uuid
+  product       Product             @relation(fields: [productId], references: [id], onDelete: Restrict)
+  stockUnitId   String?             @db.Uuid
+  stockUnit     StockUnit?          @relation(fields: [stockUnitId], references: [id], onDelete: SetNull)
+  quantity      Int
+  reason        StockMovementReason
+  unitCost      Decimal?            @db.Decimal(14, 2)
+  balanceAfter  Int
+  referenceType String? // "Sale" | "Refund" | "PurchaseReceipt" | "StockAdjustment" | "StockTransfer"
+  referenceId   String?             @db.Uuid
+  performedById String              @db.Uuid
+  performedBy   Membership          @relation(fields: [performedById], references: [id], onDelete: Restrict)
+  note          String?
+  businessDate  DateTime            @db.Date
+  occurredAt    DateTime            @default(now())
+
+  @@index([companyId, shopId, productId])
+  @@index([shopId, businessDate])
+  @@index([referenceType, referenceId])
+  @@map("stock_movements")
+}
+
+// Created the moment a line is added to a cart; released on cancel/expiry,
+// consumed on payment. Deliberately NOT a StockMovement - a cancelled or
+// expired cart must leave no trace in the stock ledger.
+model StockReservation {
+  id          String            @id @default(uuid(7)) @db.Uuid
+  companyId   String            @db.Uuid
+  company     Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  orderId     String            @db.Uuid
+  order       Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderLineId String            @db.Uuid
+  orderLine   OrderLine         @relation(fields: [orderLineId], references: [id], onDelete: Cascade)
+  shopId      String            @db.Uuid
+  shop        Shop              @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  productId   String            @db.Uuid
+  product     Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantity    Int
+  status      ReservationStatus @default(ACTIVE)
+  expiresAt   DateTime
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@index([shopId, productId, status])
+  @@index([orderId])
+  @@index([status, expiresAt])
+  @@map("stock_reservations")
+}
+
+// Serial/IMEI-tracked units only (Product.isSerialTracked = true).
+// Everything else is quantity-only via ShopInventory.
+model StockUnit {
+  id           String          @id @default(uuid(7)) @db.Uuid
+  companyId    String          @db.Uuid
+  company      Company         @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  productId    String          @db.Uuid
+  product      Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  shopId       String          @db.Uuid
+  shop         Shop            @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  serialNumber String
+  status       StockUnitStatus @default(IN_STOCK)
+  unitCost     Decimal         @db.Decimal(14, 2)
+  saleLineId   String?         @db.Uuid
+  saleLine     SaleLine?       @relation(fields: [saleLineId], references: [id], onDelete: SetNull)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  stockMovements StockMovement[]
+  refundItems    RefundItem[]
+
+  @@unique([productId, serialNumber])
+  @@index([shopId, status])
+  @@map("stock_units")
+}
+
+model StockAdjustment {
+  id            String                @id @default(uuid(7)) @db.Uuid
+  companyId     String                @db.Uuid
+  company       Company               @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shopId        String                @db.Uuid
+  shop          Shop                  @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  reason        String
+  status        StockAdjustmentStatus @default(DRAFT)
+  performedById String                @db.Uuid
+  performedBy   Membership            @relation("StockAdjustmentPerformedBy", fields: [performedById], references: [id], onDelete: Restrict)
+  approvedById  String?               @db.Uuid
+  approvedBy    Membership?           @relation("StockAdjustmentApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  businessDate  DateTime              @db.Date
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+
+  lines StockAdjustmentLine[]
+
+  @@index([companyId, shopId])
+  @@map("stock_adjustments")
+}
+
+model StockAdjustmentLine {
+  id           String          @id @default(uuid(7)) @db.Uuid
+  adjustmentId String          @db.Uuid
+  adjustment   StockAdjustment @relation(fields: [adjustmentId], references: [id], onDelete: Cascade)
+  productId    String          @db.Uuid
+  product      Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  countedQty   Int
+  systemQty    Int
+  variance     Int // countedQty - systemQty; positive -> ADJUSTMENT_IN, negative -> ADJUSTMENT_OUT
+  unitCost     Decimal?        @db.Decimal(14, 2)
+
+  @@index([adjustmentId])
+  @@map("stock_adjustment_lines")
+}
+
+model PurchaseReceipt {
+  id                    String     @id @default(uuid(7)) @db.Uuid
+  companyId             String     @db.Uuid
+  company               Company    @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shopId                String     @db.Uuid
+  shop                  Shop       @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  supplierId            String?    @db.Uuid
+  supplier              Supplier?  @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  reference             String?
+  supplierInvoiceNumber String? // not a tax field today - matching deliveries and disputing shortages needs it regardless; see "Deferred: tax" in the schema plan
+  receivedById          String     @db.Uuid
+  receivedBy            Membership @relation(fields: [receivedById], references: [id], onDelete: Restrict)
+  businessDate          DateTime   @db.Date
+  createdAt             DateTime   @default(now())
+  updatedAt             DateTime   @updatedAt
+
+  lines PurchaseReceiptLine[]
+
+  @@index([companyId, shopId])
+  @@map("purchase_receipts")
+}
+
+model PurchaseReceiptLine {
+  id        String          @id @default(uuid(7)) @db.Uuid
+  receiptId String          @db.Uuid
+  receipt   PurchaseReceipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  productId String          @db.Uuid
+  product   Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantity  Int
+  unitCost  Decimal         @db.Decimal(14, 2) // feeds Product.averageCost (moving average)
+
+  @@index([receiptId])
+  @@map("purchase_receipt_lines")
+}
+
+model StockTransfer {
+  id            String              @id @default(uuid(7)) @db.Uuid
+  companyId     String              @db.Uuid
+  company       Company             @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  fromShopId    String              @db.Uuid
+  fromShop      Shop                @relation("TransferFromShop", fields: [fromShopId], references: [id], onDelete: Restrict)
+  toShopId      String              @db.Uuid
+  toShop        Shop                @relation("TransferToShop", fields: [toShopId], references: [id], onDelete: Restrict)
+  status        StockTransferStatus @default(DRAFT)
+  initiatedById String              @db.Uuid
+  initiatedBy   Membership          @relation("StockTransferInitiatedBy", fields: [initiatedById], references: [id], onDelete: Restrict)
+  receivedById  String?             @db.Uuid
+  receivedBy    Membership?         @relation("StockTransferReceivedBy", fields: [receivedById], references: [id], onDelete: SetNull)
+  businessDate  DateTime            @db.Date
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+
+  lines StockTransferLine[]
+
+  @@index([companyId])
+  @@map("stock_transfers")
+}
+
+model StockTransferLine {
+  id         String        @id @default(uuid(7)) @db.Uuid
+  transferId String        @db.Uuid
+  transfer   StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  productId  String        @db.Uuid
+  product    Product       @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantity   Int
+
+  @@index([transferId])
+  @@map("stock_transfer_lines")
+}

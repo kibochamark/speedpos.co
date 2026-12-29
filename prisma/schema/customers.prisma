@@ -1,0 +1,123 @@
+// A credit customer can be an individual or a business. CustomerAccount +
+// CustomerLedgerEntry is the customer's book: a running balance allocated
+// across sales, not a balanceDue bolted onto each sale. Walk-in customers
+// carry no record at all - Order.customerId is simply null.
+
+enum CustomerType {
+  INDIVIDUAL
+  BUSINESS
+}
+
+enum CustomerLedgerEntryType {
+  OPENING_BALANCE
+  CREDIT_SALE // debit, debt up
+  REPAYMENT // credit, debt down
+  REFUND_CREDIT
+  ADJUSTMENT
+  BAD_DEBT_WRITE_OFF
+}
+
+model Customer {
+  id               String       @id @default(uuid(7)) @db.Uuid
+  companyId        String       @db.Uuid
+  company          Company      @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  type             CustomerType @default(INDIVIDUAL)
+  name             String
+  businessName     String?
+  phone            String
+  email            String?
+  taxPin           String?
+  isCreditCustomer Boolean      @default(false)
+  creditLimit      Decimal      @default(0) @db.Decimal(14, 2)
+  creditTermsDays  Int          @default(0)
+  isActive         Boolean      @default(true)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  account          CustomerAccount?
+  orders           Order[]
+  sales            Sale[]
+  creditRepayments CreditRepayment[]
+
+  @@index([companyId])
+  @@index([companyId, phone])
+  @@map("customers")
+}
+
+model CustomerAccount {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  customerId String   @unique @db.Uuid
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  balance    Decimal  @default(0) @db.Decimal(14, 2) // positive = customer owes the shop
+  currency   String   @default("KES")
+  updatedAt  DateTime @updatedAt
+
+  entries CustomerLedgerEntry[]
+
+  @@map("customer_accounts")
+}
+
+// The customer's book. Append-only.
+model CustomerLedgerEntry {
+  id           String                  @id @default(uuid(7)) @db.Uuid
+  accountId    String                  @db.Uuid
+  account      CustomerAccount         @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  entryType    CustomerLedgerEntryType
+  debit        Decimal                 @default(0) @db.Decimal(14, 2)
+  credit       Decimal                 @default(0) @db.Decimal(14, 2)
+  balanceAfter Decimal                 @db.Decimal(14, 2)
+  saleId       String?                 @db.Uuid
+  sale         Sale?                   @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  repaymentId  String?                 @db.Uuid
+  repayment    CreditRepayment?        @relation(fields: [repaymentId], references: [id], onDelete: SetNull)
+  note         String?
+  recordedById String                  @db.Uuid
+  recordedBy   Membership              @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+  businessDate DateTime                @db.Date
+  occurredAt   DateTime                @default(now())
+
+  @@index([accountId])
+  @@index([businessDate])
+  @@map("customer_ledger_entries")
+}
+
+// A repayment is one atomic step that both pays down the customer's debt
+// AND lands in the shop's cash/M-Pesa account - see transaction boundary #5
+// in the schema plan.
+model CreditRepayment {
+  id           String     @id @default(uuid(7)) @db.Uuid
+  companyId    String     @db.Uuid
+  company      Company    @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  customerId   String     @db.Uuid
+  customer     Customer   @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  shopId       String     @db.Uuid
+  shop         Shop       @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  totalAmount  Decimal    @db.Decimal(14, 2)
+  recordedById String     @db.Uuid
+  recordedBy   Membership @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+  note         String?
+  businessDate DateTime   @db.Date
+  createdAt    DateTime   @default(now())
+
+  ledgerEntries CustomerLedgerEntry[]
+  allocations   RepaymentAllocation[]
+  payments      Payment[]
+
+  @@index([companyId, customerId])
+  @@map("credit_repayments")
+}
+
+// Which credit sales a repayment pays down. Default is oldest-first; can be
+// overridden manually at the till.
+model RepaymentAllocation {
+  id          String          @id @default(uuid(7)) @db.Uuid
+  repaymentId String          @db.Uuid
+  repayment   CreditRepayment @relation(fields: [repaymentId], references: [id], onDelete: Cascade)
+  saleId      String          @db.Uuid
+  sale        Sale            @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  amount      Decimal         @db.Decimal(14, 2)
+
+  @@index([repaymentId])
+  @@index([saleId])
+  @@map("repayment_allocations")
+}

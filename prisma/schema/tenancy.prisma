@@ -1,0 +1,165 @@
+// Tenancy: Company (tenant root) and Shop (per-tenant location).
+//
+// Every tenant-owned header/ledger model elsewhere in the schema carries its
+// own `companyId` (denormalised, not just reachable via a join) so the
+// multi-tenancy Prisma Client extension can inject `where: { companyId }`
+// uniformly - see "Multi-tenancy enforcement" in the schema design plan.
+// Child/line rows (OrderLine, SaleLine, RefundItem, ...) deliberately don't
+// repeat it - they're always read through their parent.
+
+enum CompanyStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+// Shared by DiscountRate, Product.commissionType and CommissionEntry.rateType
+// - one enum, not three near-identical ones.
+enum RateType {
+  PERCENT
+  FIXED
+}
+
+model Company {
+  id        String        @id @default(uuid(7)) @db.Uuid
+  name      String
+  slug      String        @unique
+  currency  String        @default("KES")
+  timezone  String        @default("Africa/Nairobi")
+  status    CompanyStatus @default(ACTIVE)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  settings      CompanySettings?
+  shops         Shop[]
+  discountRates DiscountRate[]
+
+  memberships Membership[]
+  roles       Role[]
+  invitations Invitation[]
+
+  categories Category[]
+  products   Product[]
+  suppliers  Supplier[]
+
+  stockMovements    StockMovement[]
+  stockReservations StockReservation[]
+  stockUnits        StockUnit[]
+  stockAdjustments  StockAdjustment[]
+  purchaseReceipts  PurchaseReceipt[]
+  stockTransfers    StockTransfer[]
+
+  customers        Customer[]
+  creditRepayments CreditRepayment[]
+
+  orders  Order[]
+  sales   Sale[]
+  refunds Refund[]
+
+  payments Payment[]
+
+  shopAccounts       ShopAccount[]
+  shopAccountEntries ShopAccountEntry[]
+  dayCloses          DayClose[]
+  expenses           Expense[]
+  accountTransfers   AccountTransfer[]
+
+  commissionEntries CommissionEntry[]
+  commissionPayouts CommissionPayout[]
+
+  auditLogs AuditLog[]
+
+  @@map("companies")
+}
+
+model CompanySettings {
+  id        String  @id @default(uuid(7)) @db.Uuid
+  companyId String  @unique @db.Uuid
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  // End of day - shop-level, no till sessions. See "The day-close chain" in
+  // the schema plan.
+  dayCutoffTime              String  @default("23:59") // "HH:mm", shop-local timezone
+  requireDayCloseBeforeSales Boolean @default(false)
+
+  // Inventory
+  allowNegativeStock  Boolean @default(false)
+  defaultReorderLevel Int     @default(5)
+
+  // Commission
+  defaultCommissionRate      Decimal @default(0) @db.Decimal(5, 2)
+  commissionClawbackOnRefund Boolean @default(true)
+
+  // Cart hold timers (minutes), idle-based - see "The cart" in orders.prisma
+  cartHoldMinutes    Int @default(5)
+  pendingHoldMinutes Int @default(30)
+
+  // Receipts
+  receiptHeader String?
+  receiptFooter String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("company_settings")
+}
+
+model Shop {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  companyId String   @db.Uuid
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  name      String
+  code      String
+  address   String?
+  phone     String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  membershipShops MembershipShop[]
+
+  inventory         ShopInventory[]
+  stockMovements    StockMovement[]
+  stockReservations StockReservation[]
+  stockUnits        StockUnit[]
+  stockAdjustments  StockAdjustment[]
+  purchaseReceipts  PurchaseReceipt[]
+  transfersFrom     StockTransfer[]    @relation("TransferFromShop")
+  transfersTo       StockTransfer[]    @relation("TransferToShop")
+
+  orders  Order[]
+  sales   Sale[]
+  refunds Refund[]
+
+  payments Payment[]
+
+  accounts         ShopAccount[]
+  dayCloses        DayClose[]
+  expenses         Expense[]
+  creditRepayments CreditRepayment[]
+
+  commissionEntries CommissionEntry[]
+
+  auditLogs AuditLog[]
+
+  @@unique([companyId, code])
+  @@index([companyId])
+  @@map("shops")
+}
+
+model DiscountRate {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  companyId String   @db.Uuid
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name      String
+  type      RateType
+  value     Decimal  @db.Decimal(10, 2)
+  maxValue  Decimal? @db.Decimal(10, 2)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  orderLines OrderLine[]
+
+  @@index([companyId])
+  @@map("discount_rates")
+}

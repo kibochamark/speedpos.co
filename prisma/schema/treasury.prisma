@@ -1,0 +1,164 @@
+// End of day is shop-level, not person-level - one shared machine means a
+// till session per cashier is fiction. ShopAccountEntry mirrors
+// StockMovement for money: an append-only ledger per rail (cash/M-Pesa/
+// bank), closed and reconciled once a day per shop. See "The day-close
+// chain" in the schema plan: the COUNTED figure carries to tomorrow's
+// opening, never the expected one.
+
+enum MoneyRail {
+  CASH
+  MPESA
+  BANK
+}
+
+enum DayCloseStatus {
+  OPEN
+  CLOSED
+}
+
+enum ShopAccountEntrySource {
+  OPENING_BALANCE
+  SALE_PAYMENT
+  REFUND
+  CREDIT_REPAYMENT
+  EXPENSE
+  TRANSFER_IN
+  TRANSFER_OUT
+  ADJUSTMENT
+}
+
+model ShopAccount {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  companyId      String    @db.Uuid
+  company        Company   @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shopId         String    @db.Uuid
+  shop           Shop      @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  rail           MoneyRail
+  name           String
+  currentBalance Decimal   @default(0) @db.Decimal(14, 2)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  entries          ShopAccountEntry[]
+  dayCloseAccounts DayCloseAccount[]
+  expensesPaidFrom Expense[]
+  transfersFrom    AccountTransfer[]  @relation("TransferFromAccount")
+  transfersTo      AccountTransfer[]  @relation("TransferToAccount")
+
+  @@unique([shopId, rail])
+  @@map("shop_accounts")
+}
+
+// Append-only. The money ledger.
+model ShopAccountEntry {
+  id           String                 @id @default(uuid(7)) @db.Uuid
+  companyId    String                 @db.Uuid
+  company      Company                @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  accountId    String                 @db.Uuid
+  account      ShopAccount            @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  direction    MoneyDirection
+  amount       Decimal                @db.Decimal(14, 2)
+  balanceAfter Decimal                @db.Decimal(14, 2)
+  source       ShopAccountEntrySource
+  paymentId    String?                @unique @db.Uuid
+  payment      Payment?               @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  expenseId    String?                @unique @db.Uuid
+  expense      Expense?               @relation(fields: [expenseId], references: [id], onDelete: SetNull)
+  transferId   String?                @db.Uuid
+  transfer     AccountTransfer?       @relation(fields: [transferId], references: [id], onDelete: SetNull)
+  businessDate DateTime               @db.Date
+  dayCloseId   String?                @db.Uuid
+  dayClose     DayClose?              @relation(fields: [dayCloseId], references: [id], onDelete: SetNull)
+  recordedById String                 @db.Uuid
+  recordedBy   Membership             @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+  occurredAt   DateTime               @default(now())
+
+  @@index([accountId, businessDate])
+  @@map("shop_account_entries")
+}
+
+// Shop-level, per business day. No till sessions - cash counted by hand,
+// M-Pesa balance read off the app.
+model DayClose {
+  id           String         @id @default(uuid(7)) @db.Uuid
+  companyId    String         @db.Uuid
+  company      Company        @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shopId       String         @db.Uuid
+  shop         Shop           @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  businessDate DateTime       @db.Date
+  status       DayCloseStatus @default(OPEN)
+  openedAt     DateTime       @default(now())
+  closedAt     DateTime?
+  closedById   String?        @db.Uuid
+  closedBy     Membership?    @relation(fields: [closedById], references: [id], onDelete: SetNull)
+  notes        String?
+
+  accounts       DayCloseAccount[]
+  sales          Sale[]
+  accountEntries ShopAccountEntry[]
+
+  @@unique([shopId, businessDate])
+  @@map("day_closes")
+}
+
+// One row per rail per day close: opening -> expected (computed) ->
+// counted (physically counted / read off M-Pesa) -> variance (recorded,
+// never silently absorbed). countedBalance, not expectedBalance, becomes
+// tomorrow's openingBalance.
+model DayCloseAccount {
+  id              String      @id @default(uuid(7)) @db.Uuid
+  dayCloseId      String      @db.Uuid
+  dayClose        DayClose    @relation(fields: [dayCloseId], references: [id], onDelete: Cascade)
+  accountId       String      @db.Uuid
+  account         ShopAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  openingBalance  Decimal     @db.Decimal(14, 2)
+  expectedBalance Decimal     @db.Decimal(14, 2)
+  countedBalance  Decimal     @db.Decimal(14, 2)
+  variance        Decimal     @db.Decimal(14, 2) // countedBalance - expectedBalance
+  varianceNote    String?
+
+  @@unique([dayCloseId, accountId])
+  @@map("day_close_accounts")
+}
+
+model Expense {
+  id                String      @id @default(uuid(7)) @db.Uuid
+  companyId         String      @db.Uuid
+  company           Company     @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shopId            String      @db.Uuid
+  shop              Shop        @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  category          String
+  amount            Decimal     @db.Decimal(14, 2)
+  paidFromAccountId String      @db.Uuid
+  paidFromAccount   ShopAccount @relation(fields: [paidFromAccountId], references: [id], onDelete: Restrict)
+  description       String?
+  recordedById      String      @db.Uuid
+  recordedBy        Membership  @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+  businessDate      DateTime    @db.Date
+  createdAt         DateTime    @default(now())
+
+  accountEntry ShopAccountEntry?
+
+  @@index([companyId, shopId, businessDate])
+  @@map("expenses")
+}
+
+model AccountTransfer {
+  id            String      @id @default(uuid(7)) @db.Uuid
+  companyId     String      @db.Uuid
+  company       Company     @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  fromAccountId String      @db.Uuid
+  fromAccount   ShopAccount @relation("TransferFromAccount", fields: [fromAccountId], references: [id], onDelete: Restrict)
+  toAccountId   String      @db.Uuid
+  toAccount     ShopAccount @relation("TransferToAccount", fields: [toAccountId], references: [id], onDelete: Restrict)
+  amount        Decimal     @db.Decimal(14, 2)
+  reference     String?
+  recordedById  String      @db.Uuid
+  recordedBy    Membership  @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+  createdAt     DateTime    @default(now())
+
+  accountEntries ShopAccountEntry[]
+
+  @@index([companyId])
+  @@map("account_transfers")
+}

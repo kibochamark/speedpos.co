@@ -1,0 +1,27 @@
+// Mandatory for stock adjustments, write-offs, refunds, discount overrides
+// and day closes.
+//
+// userId is a soft reference to Better Auth's User.id - deliberately not a
+// Prisma relation, so auth-generated.prisma needs no further hand-edits
+// beyond the one back-relation already added for Membership, and so audit
+// history is never affected by anything that happens to the user table.
+model AuditLog {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  companyId  String   @db.Uuid
+  company    Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shopId     String?  @db.Uuid
+  shop       Shop?    @relation(fields: [shopId], references: [id], onDelete: SetNull)
+  userId     String
+  action     String
+  entityType String
+  entityId   String
+  before     Json?
+  after      Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  @@index([companyId, entityType, entityId])
+  @@index([userId])
+  @@index([companyId, createdAt])
+  @@map("audit_logs")
+}

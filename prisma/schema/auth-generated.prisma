@@ -1,0 +1,100 @@
+// =============================================================================
+// Better Auth's five tables (user, account, session, verification, jwks).
+//
+// OWNERSHIP MOVED: Better Auth itself now runs in ../customerfacing (see
+// that repo's src/lib/auth.ts), which holds the live connection and is
+// responsible for these tables' lifecycle going forward - this service does
+// NOT run `npx auth generate` against this file anymore, and must NEVER run
+// a migration that alters or drops these models. They stay declared here
+// only so the Membership -> User relation (rbac.prisma) can compile and so
+// Membership queries can join to `user` directly.
+//
+// The `memberships` back-relation below is the one hand-edit Prisma needs
+// for that relation to exist; nothing else here should ever need to change
+// from this side. If Better Auth's own schema ever changes (e.g. a plugin
+// upgrade adds a column), customerfacing's migration should be mirrored
+// here by hand - never regenerated from this repo.
+//
+// generator/datasource blocks deliberately omitted here — they live once in
+// base.prisma; Prisma's schema folder merges all files in prisma/schema/.
+// =============================================================================
+
+model User {
+  id            String       @id
+  name          String
+  email         String
+  emailVerified Boolean      @default(false)
+  image         String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  phone         String?
+  status        String?      @default("ACTIVE")
+  sessions      Session[]
+  accounts      Account[]
+  memberships   Membership[] // KEEP — hand-added, see file header
+
+  @@unique([email])
+  @@map("user")
+}
+
+model Session {
+  id              String   @id
+  expiresAt       DateTime
+  token           String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  ipAddress       String?
+  userAgent       String?
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeCompanyId String?
+  activeShopId    String?
+
+  @@unique([token])
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+model Jwks {
+  id         String    @id
+  publicKey  String
+  privateKey String
+  createdAt  DateTime
+  expiresAt  DateTime?
+  alg        String?
+  crv        String?
+
+  @@map("jwks")
+}

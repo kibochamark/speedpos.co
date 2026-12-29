@@ -1,0 +1,50 @@
+// All money that touches a sale, refund or credit repayment, in one table -
+// "all money that touched this shop today" is one query, the backbone of
+// day-close reconciliation. Split payments are simply several rows against
+// one saleId. M-Pesa is manual: a human confirms it in the app and types
+// the reference in - enforce reference + confirmedById at the service layer
+// when method = MPESA.
+
+enum MoneyDirection {
+  IN
+  OUT
+}
+
+enum PaymentMethod {
+  CASH
+  MPESA
+  CARD
+  BANK
+  CREDIT // the portion going onto the customer's account - writes a CustomerLedgerEntry, not a ShopAccountEntry
+}
+
+model Payment {
+  id            String           @id @default(uuid(7)) @db.Uuid
+  companyId     String           @db.Uuid
+  company       Company          @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  shopId        String           @db.Uuid
+  shop          Shop             @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  direction     MoneyDirection
+  method        PaymentMethod
+  amount        Decimal          @db.Decimal(14, 2)
+  reference     String? // M-Pesa confirmation code, typed in manually
+  confirmedById String?          @db.Uuid
+  confirmedBy   Membership?      @relation("PaymentConfirmedBy", fields: [confirmedById], references: [id], onDelete: SetNull)
+  confirmedAt   DateTime?
+  saleId        String?          @db.Uuid
+  sale          Sale?            @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  refundId      String?          @db.Uuid
+  refund        Refund?          @relation(fields: [refundId], references: [id], onDelete: Restrict)
+  repaymentId   String?          @db.Uuid
+  repayment     CreditRepayment? @relation(fields: [repaymentId], references: [id], onDelete: Restrict)
+  businessDate  DateTime         @db.Date
+  recordedById  String           @db.Uuid
+  recordedBy    Membership       @relation("PaymentRecordedBy", fields: [recordedById], references: [id], onDelete: Restrict)
+  createdAt     DateTime         @default(now())
+
+  shopAccountEntry ShopAccountEntry?
+
+  @@index([companyId, shopId, businessDate])
+  @@index([saleId])
+  @@map("payments")
+}
