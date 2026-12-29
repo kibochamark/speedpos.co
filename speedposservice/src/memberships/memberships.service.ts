@@ -6,6 +6,7 @@ import type { AuthClaims } from '../auth/claims.types';
 import { ListMembershipsQueryDto } from './dto/list-memberships.query.dto';
 import { UpdateMembershipDto } from './dto/update-membership.dto';
 import { SetPermissionOverrideDto } from './dto/set-permission-override.dto';
+import { SetMembershipShopsDto } from './dto/set-membership-shops.dto';
 
 const MEMBER_SELECT = {
   id: true,
@@ -25,7 +26,7 @@ export class MembershipsService {
   async list(companyId: string, query: ListMembershipsQueryDto) {
     const where = { companyId, ...(query.isActive !== undefined ? { isActive: query.isActive } : {}) };
 
-    const [data, total] = await this.prisma.$transaction([
+    const [data, total] = await Promise.all([
       this.prisma.membership.findMany({ where, select: MEMBER_SELECT, orderBy: { createdAt: 'asc' }, skip: query.skip, take: query.take }),
       this.prisma.membership.count({ where }),
     ]);
@@ -82,6 +83,7 @@ export class MembershipsService {
         data: {
           ...(dto.roleId !== undefined ? { roleId: dto.roleId } : {}),
           ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+          ...(dto.allShops !== undefined ? { allShops: dto.allShops } : {}),
         },
         select: MEMBER_SELECT,
       });
@@ -91,8 +93,8 @@ export class MembershipsService {
         action: 'membership.update',
         entityType: 'Membership',
         entityId: id,
-        before: { roleId: before.roleId, isActive: before.isActive },
-        after: { roleId: updated.roleId, isActive: updated.isActive },
+        before: { roleId: before.roleId, isActive: before.isActive, allShops: before.allShops },
+        after: { roleId: updated.roleId, isActive: updated.isActive, allShops: updated.allShops },
         ipAddress: ip,
       });
       return updated;
@@ -171,5 +173,64 @@ export class MembershipsService {
         ipAddress: ip,
       });
     });
+  }
+
+  async listShops(companyId: string, membershipId: string) {
+    const membership = await this.prisma.membership.findFirst({ where: { id: membershipId, companyId } });
+    if (!membership) throw new NotFoundException('Member not found');
+
+    const shops = await this.prisma.membershipShop.findMany({
+      where: { membershipId },
+      select: { shop: { select: { id: true, name: true, code: true } } },
+      orderBy: { shop: { name: 'asc' } },
+    });
+
+    return { allShops: membership.allShops, shops: shops.map((s) => s.shop) };
+  }
+
+  /**
+   * Replaces the whole set, not add/remove - a replace is idempotent and
+   * matches how a UI multi-select actually submits. Doesn't touch allShops
+   * (set separately via update()) - a true allShops member keeps whatever
+   * rows exist here, they just become irrelevant rather than wrong.
+   */
+  async setShops(companyId: string, membershipId: string, dto: SetMembershipShopsDto, caller: AuthClaims, ip?: string) {
+    const membership = await this.prisma.membership.findFirst({ where: { id: membershipId, companyId } });
+    if (!membership) throw new NotFoundException('Member not found');
+
+    if (dto.shopIds.length > 0) {
+      const count = await this.prisma.shop.count({ where: { id: { in: dto.shopIds }, companyId } });
+      if (count !== dto.shopIds.length) {
+        throw new BadRequestException('One or more shopIds do not belong to this company');
+      }
+    }
+
+    const before = await this.prisma.membershipShop.findMany({ where: { membershipId }, select: { shopId: true } });
+
+    const shops = await this.prisma.$transaction(async (tx) => {
+      await tx.membershipShop.deleteMany({ where: { membershipId } });
+      if (dto.shopIds.length > 0) {
+        await tx.membershipShop.createMany({ data: dto.shopIds.map((shopId) => ({ membershipId, shopId })) });
+      }
+
+      await recordAudit(tx, {
+        companyId,
+        userId: caller.sub,
+        action: 'membership.shops.set',
+        entityType: 'Membership',
+        entityId: membershipId,
+        before: { shopIds: before.map((b) => b.shopId) },
+        after: { shopIds: dto.shopIds },
+        ipAddress: ip,
+      });
+
+      return tx.membershipShop.findMany({
+        where: { membershipId },
+        select: { shop: { select: { id: true, name: true, code: true } } },
+        orderBy: { shop: { name: 'asc' } },
+      });
+    });
+
+    return { allShops: membership.allShops, shops: shops.map((s) => s.shop), tokenRefreshRequired: true };
   }
 }

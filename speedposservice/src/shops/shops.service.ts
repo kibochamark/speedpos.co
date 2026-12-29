@@ -44,7 +44,7 @@ export class ShopsService {
       isActive: query.isActive ?? true,
     };
 
-    const [data, total] = await this.prisma.$transaction([
+    const [data, total] = await Promise.all([
       this.prisma.shop.findMany({
         where,
         include: { accounts: { select: { id: true, rail: true, name: true, currentBalance: true } } },

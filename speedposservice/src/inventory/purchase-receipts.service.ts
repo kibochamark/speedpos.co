@@ -163,7 +163,7 @@ export class PurchaseReceiptsService {
         : {}),
     };
 
-    const [data, total] = await this.prisma.$transaction([
+    const [data, total] = await Promise.all([
       this.prisma.purchaseReceipt.findMany({ where, select: RECEIPT_SELECT, orderBy: { createdAt: 'desc' }, skip: query.skip, take: query.take }),
       this.prisma.purchaseReceipt.count({ where }),
     ]);

@@ -28,7 +28,7 @@ export class InventoryService {
       ...(query.productId ? { productId: query.productId } : {}),
     };
 
-    const [data, total] = await this.prisma.$transaction([
+    const [data, total] = await Promise.all([
       this.prisma.shopInventory.findMany({
         where,
         select: INVENTORY_SELECT,

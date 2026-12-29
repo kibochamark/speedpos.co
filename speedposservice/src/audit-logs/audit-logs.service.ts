@@ -40,7 +40,7 @@ export class AuditLogsService {
         : {}),
     };
 
-    const [rows, total] = await this.prisma.$transaction([
+    const [rows, total] = await Promise.all([
       this.prisma.auditLog.findMany({ where, select: AUDIT_LOG_SELECT, orderBy: { createdAt: 'desc' }, skip: query.skip, take: query.take }),
       this.prisma.auditLog.count({ where }),
     ]);

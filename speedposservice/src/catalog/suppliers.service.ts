@@ -40,7 +40,7 @@ export class SuppliersService {
         : {}),
     };
 
-    const [data, total] = await this.prisma.$transaction([
+    const [data, total] = await Promise.all([
       this.prisma.supplier.findMany({ where, orderBy: { name: 'asc' }, skip: query.skip, take: query.take }),
       this.prisma.supplier.count({ where }),
     ]);

@@ -89,7 +89,7 @@ export class ProductsService {
       ...(query.categoryId ? { categoryId: query.categoryId } : {}),
     };
 
-    const [data, total] = await this.prisma.$transaction([
+    const [data, total] = await Promise.all([
       this.prisma.product.findMany({
         where,
         include: { category: { select: { id: true, name: true } } },

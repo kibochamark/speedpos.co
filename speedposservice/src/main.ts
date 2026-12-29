@@ -1,12 +1,17 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe, VersioningType } from '@nestjs/common';
+import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
   // Plain Nest bootstrap now - this service no longer mounts a Better Auth
   // instance (that moved to customerfacing), so there's no longer a need to
   // disable Nest's own body parser or hand-mount an Express handler.
-  const app = await NestFactory.create(AppModule);
+  // bufferLogs holds everything Nest logs during startup until the Pino
+  // logger below is actually wired in, so nothing from bootstrap is lost or
+  // printed through the (now unused) default Nest logger instead.
+  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  app.useLogger(app.get(Logger));
 
   // The browser calls /v1/* cross-origin from customerfacing. Auth itself
   // (sign-in, token mint) happens same-origin on customerfacing's side and

@@ -123,7 +123,7 @@ export class StockMovementsService {
         : {}),
     };
 
-    const [data, total] = await this.prisma.$transaction([
+    const [data, total] = await Promise.all([
       this.prisma.stockMovement.findMany({ where, select: MOVEMENT_SELECT, orderBy: { occurredAt: 'desc' }, skip: query.skip, take: query.take }),
       this.prisma.stockMovement.count({ where }),
     ]);

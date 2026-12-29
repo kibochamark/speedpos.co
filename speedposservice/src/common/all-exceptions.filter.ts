@@ -1,5 +1,6 @@
-import { ArgumentsHost, Catch, ExceptionFilter, Logger } from '@nestjs/common';
+import { ArgumentsHost, Catch, ExceptionFilter } from '@nestjs/common';
 import { HttpException } from '@nestjs/common';
+import { PinoLogger } from 'nestjs-pino';
 import { Prisma } from 'generated/prisma/client';
 import { uniqueViolationMessage } from './prisma-errors';
 
@@ -32,23 +33,35 @@ const STATUS_TEXT: Record<number, string> = {
  */
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
-  private readonly logger = new Logger('ExceptionFilter');
+  constructor(private readonly logger: PinoLogger) {
+    this.logger.setContext(AllExceptionsFilter.name);
+  }
 
   catch(exception: unknown, host: ArgumentsHost) {
+    const request = host.switchToHttp().getRequest();
+    const body = this.toErrorBody(exception, request);
     const response = host.switchToHttp().getResponse();
-    const body = this.toErrorBody(exception);
     response.status(body.statusCode).json(body);
   }
 
-  private toErrorBody(exception: unknown): ErrorBody {
+  private toErrorBody(exception: unknown, request: { method?: string; url?: string }): ErrorBody {
     if (exception instanceof Prisma.PrismaClientKnownRequestError) {
       return this.fromPrismaError(exception);
     }
     if (exception instanceof HttpException) {
-      return this.fromHttpException(exception);
+      const body = this.fromHttpException(exception);
+      // A 4xx is an expected, client-caused outcome (bad input, a guard
+      // rejecting a permission, a business rule firing) - worth seeing as a
+      // warning for ops (e.g. a spike in 403s), never as an error. The
+      // request's own pino-http log line already covers it by level too;
+      // this one additionally names the error code/message for grepping.
+      if (body.statusCode >= 400 && body.statusCode < 500) {
+        this.logger.warn({ statusCode: body.statusCode, code: body.code, method: request.method, url: request.url }, body.message);
+      }
+      return body;
     }
 
-    this.logger.error('Unhandled exception', exception instanceof Error ? exception.stack : exception);
+    this.logger.error({ err: exception, method: request.method, url: request.url }, 'Unhandled exception');
     return { statusCode: 500, error: 'Internal Server Error', message: 'Something went wrong' };
   }
 
@@ -74,7 +87,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         code: 'FOREIGN_KEY_VIOLATION',
       };
     }
-    this.logger.error('Unhandled Prisma error', e);
+    this.logger.error({ err: e, prismaCode: e.code }, 'Unhandled Prisma error');
     return { statusCode: 500, error: 'Internal Server Error', message: 'Something went wrong' };
   }
 

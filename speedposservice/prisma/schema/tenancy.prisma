@@ -88,14 +88,34 @@ model CompanySettings {
   // Commission
   defaultCommissionRate      Decimal @default(0) @db.Decimal(5, 2)
   commissionClawbackOnRefund Boolean @default(true)
+  // Whether an upsold line (OrderLine/SaleLine.isUpsell) produces a payable
+  // CommissionEntry at all - isUpsell is recorded as a fact either way, this
+  // just decides whether that fact becomes money owed to anyone. Off suits a
+  // solo owner-operator shop where the "upsell gain" is just ordinary profit.
+  commissionOnUpsellEnabled Boolean @default(true)
 
   // Cart hold timers (minutes), idle-based - see "The cart" in orders.prisma
   cartHoldMinutes    Int @default(5)
   pendingHoldMinutes Int @default(30)
 
+  // Discounts - a DiscountRate's own maxValue is always a hard ceiling; this
+  // is a separate, company-wide kill switch on top of the discount.override
+  // permission. Off collapses the value..maxValue window to nothing for
+  // everyone, including an OWNER - holding the permission stops being enough.
+  discountOverrideEnabled Boolean @default(true)
+
   // Receipts
   receiptHeader String?
   receiptFooter String?
+
+  // Branding - hex (#aabbcc) or rgb()/rgba(), validated at the DTO layer, not
+  // here (free-text at the schema level, same as receiptHeader/Footer).
+  // Reused anywhere the company's own look needs rendering: receipts,
+  // notifications, a future customer-facing portal theme.
+  primaryColor   String?
+  secondaryColor String?
+  tertiaryColor  String?
+  logoUrl        String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
